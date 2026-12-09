@@ -271,6 +271,13 @@ pub(crate) fn parse_model(
 fn build_exec_path(file_path: &Path) -> String {
     let mut paths = vec![file_path.parent().unwrap().display().to_string()];
     for ancestor in file_path.ancestors() {
+        // Skip the filesystem root: `/bin` is a system directory, not a config
+        // `bin/`, and on merged-/usr systems it is `/usr/bin`. Putting it ahead
+        // of PATH makes system tools shadow anything earlier in PATH, such as
+        // `/usr/local/bin` or version-manager shims.
+        if ancestor.parent().is_none() {
+            continue;
+        }
         let bin_path = ancestor.join("bin");
         if bin_path.exists() {
             paths.push(bin_path.display().to_string());
@@ -351,6 +358,28 @@ pub fn build_config_path(working_dir: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn test_build_exec_path_skips_root_bin() {
+        let temp_dir = tempdir().unwrap();
+        let config_dir = temp_dir.path().join("etc").join("scope");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::create_dir_all(temp_dir.path().join("bin")).unwrap();
+        let file_path = config_dir.join("test.yaml");
+
+        let result = build_exec_path(&file_path);
+        let path_env = std::env::var("PATH").unwrap_or_default();
+        let prefix = result
+            .strip_suffix(path_env.as_str())
+            .expect("PATH to be appended last");
+        let entries: Vec<&str> = prefix.split(':').filter(|e| !e.is_empty()).collect();
+
+        // The config dir comes first, and ancestor `bin/` dirs below the root are kept.
+        assert_eq!(entries[0], config_dir.display().to_string());
+        assert!(entries.contains(&temp_dir.path().join("bin").display().to_string().as_str()));
+        // The filesystem root's `/bin` must not be injected ahead of PATH.
+        assert!(!entries.contains(&"/bin"), "unexpected /bin in {entries:?}");
+    }
 
     #[test]
     fn test_build_config_path_includes_ancestors() {
